@@ -1,0 +1,5 @@
+{
+  "api_url": "https://PASTE-YOUR-FUNCTION-URL.lambda-url.ap-south-1.on.aws/",
+  "camera_key": "PASTE-CAMERA_KEY-HERE",
+  "operator_key": "PASTE-OPERATOR_KEY-HERE"
+}
