@@ -2,3 +2,7 @@ edge/config.json
 __pycache__/
 *.pyc
 .DS_Store
+.venv/
+*.pt
+*.mp4
+*.mov

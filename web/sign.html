@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Zone A billboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Tamil:wght@700&family=Overpass:wght@800&display=swap">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #8a8f8c; overflow: hidden;
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+  canvas { width: 100%; height: 100%; min-height: 0; display: block; }
+  footer { display: flex; gap: 14px; align-items: center; padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); }
+  footer b { color: #d8dcd9; font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #2f9e5c; flex: none; }
+  .dot.warn { background: #d08a00; } .dot.bad { background: #d23a3a; }
+  .grow { flex: 1; }
+  .hint { opacity: .7; }
+</style>
+</head>
+<body>
+<canvas id="led" aria-live="polite" role="img" aria-label="Billboard message"></canvas>
+<footer>
+  <span class="dot" id="dot"></span>
+  <b id="sid">VMS-1</b>
+  <span id="status">starting</span>
+  <span class="grow"></span>
+  <span class="hint" id="hint">tap for fullscreen</span>
+</footer>
+<script>
+'use strict';
+// ---- settings ----------------------------------------------------------------------------
+// Paste your Function URL here before uploading to Amplify, or add ?api=... to the page address.
+const API_URL = 'PASTE-YOUR-FUNCTION-URL';
+const POLL_MS = 4000;          // ask the API every 4 seconds
+const ALT_MS = 5000;           // swap English and Tamil every 5 seconds
+const STALE_S = 20;            // no answer for this long: status turns amber, then red at 3x
+const COLS = 144, ROWS = 36;   // LED grid: 2 lines of 18 rows each
+const DEFAULT_MSG = {lines: ['WEAR A HELMET', 'DRIVE CAREFULLY'], alt: ['தலைக்கவசம் அணியுங்கள்', 'கவனமாக ஓட்டுங்கள்']};
+
+const qs = new URLSearchParams(location.search);
+const SIGN = qs.get('id') || 'VMS-1';
+const API = (qs.get('api') || API_URL).replace(/\/+$/, '');
+const DEMO = qs.has('demo');
+const API_SET = !!API && !API.startsWith('PASTE');
+
+const $ = id => document.getElementById(id);
+const canvas = $('led'), ctx = canvas.getContext('2d');
+const grid = document.createElement('canvas'); grid.width = COLS; grid.height = ROWS;
+const gctx = grid.getContext('2d', {willReadFrequently: true});
+
+let msg = null;              // the message from the API, or null for the default
+let lastOk = 0, lastSeq = -1, showAlt = false, apiTime = 0;
+
+$('sid').textContent = SIGN;
+document.title = `${SIGN} billboard`;
+
+// ---- what to show --------------------------------------------------------------------------
+function current() {
+  // A message is shown only until its own expiry, even if the network is down: a sign must
+  // never keep showing a diversion that nobody renewed.
+  const now = Date.now() / 1000;
+  if (msg && msg.live && msg.expires_s && msg.expires_s > now) return msg;
+  return DEFAULT_MSG;
+}
+
+function linesNow() {
+  const m = current();
+  if (!API_SET && !DEMO) return ['SET API URL', 'IN SIGN.HTML'];
+  return showAlt && m.alt && m.alt.length ? m.alt : m.lines;
+}
+
+// ---- LED drawing -----------------------------------------------------------------------------
+function rasterize(lines) {
+  gctx.clearRect(0, 0, COLS, ROWS);
+  gctx.fillStyle = '#fff'; gctx.textAlign = 'center'; gctx.textBaseline = 'middle';
+  const rowH = ROWS / lines.length;
+  lines.forEach((text, i) => {
+    const tamil = /[஀-௿]/.test(text);
+    const family = tamil ? '"Noto Sans Tamil"' : 'Overpass, "Arial Black", sans-serif';
+    let size = Math.floor(rowH * (tamil ? 0.78 : 0.95));
+    gctx.font = `800 ${size}px ${family}`;
+    while (size > 6 && gctx.measureText(text).width > COLS - 4) { size--; gctx.font = `800 ${size}px ${family}`; }
+    gctx.fillText(text, COLS / 2, rowH * i + rowH / 2 + 1);
+  });
+  return gctx.getImageData(0, 0, COLS, ROWS).data;
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+  const pitch = Math.min(w / (COLS + 2), h / (ROWS + 2));
+  const ox = (w - pitch * COLS) / 2, oy = (h - pitch * ROWS) / 2, r = pitch * 0.38;
+  const lines = linesNow();
+  const px = rasterize(lines);
+  const live = current() !== DEFAULT_MSG;
+  const on = live ? '#ffb020' : '#ffd27a';
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    const lit = px[(y * COLS + x) * 4 + 3] > 110;
+    ctx.fillStyle = lit ? on : '#1c1408';
+    ctx.beginPath(); ctx.arc(ox + (x + 0.5) * pitch, oy + (y + 0.5) * pitch, r, 0, Math.PI * 2); ctx.fill();
+  }
+  canvas.setAttribute('aria-label', lines.join(' / '));
+}
+
+// ---- talking to the API ----------------------------------------------------------------------
+async function poll() {
+  if (DEMO) return demoStep();
+  if (!API_SET) { status('bad', 'no API URL set'); return; }
+  try {
+    const r = await fetch(`${API}/sign?id=${encodeURIComponent(SIGN)}`, {cache: 'no-store'});
+    const body = await r.json();
+    if (!r.ok || !body.ok) throw new Error(body.error || `HTTP ${r.status}`);
+    msg = body.sign;
+    lastOk = Date.now();
+    if (msg.seq !== lastSeq) { lastSeq = msg.seq; showAlt = false; draw(); }
+  } catch (e) {
+    console.warn('poll failed', e);
+  }
+  status();
+}
+
+function status(force, text) {
+  const dot = $('dot'), el = $('status');
+  if (force) { dot.className = 'dot ' + force; el.textContent = text; return; }
+  if (!API_SET && !DEMO) { dot.className = 'dot bad'; el.textContent = 'no API URL set: edit API_URL in sign.html or add ?api= to the address'; return; }
+  const age = lastOk ? (Date.now() - lastOk) / 1000 : Infinity;
+  const m = current();
+  const what = m === DEFAULT_MSG ? 'default message' : `live, seq ${msg.seq}, ${Math.max(0, Math.round(msg.expires_s - Date.now() / 1000))} s left`;
+  if (age > STALE_S * 3) { dot.className = 'dot bad'; el.textContent = `no contact for ${fmt(age)}, ${what}`; }
+  else if (age > STALE_S) { dot.className = 'dot warn'; el.textContent = `last contact ${fmt(age)} ago, ${what}`; }
+  else { dot.className = 'dot'; el.textContent = what; }
+}
+const fmt = s => !isFinite(s) ? 'ever' : s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`;
+
+// ---- demo mode (no network): add ?demo to the address -----------------------------------------
+const DEMO_MSGS = [
+  {lines: ['JAM AHEAD', 'USE LC GATE RD'], alt: ['முன்னால் நெரிசல்', 'எல்.சி. கேட் சாலை செல்லவும்']},
+  {lines: ['SUBWAY FLOODED', 'ROAD CLOSED'], alt: ['சுரங்கப்பாதையில் வெள்ளம்', 'சாலை மூடப்பட்டது']},
+  null,
+];
+let demoI = 0, demoAt = 0;
+function demoStep() {
+  if (Date.now() - demoAt > 15000) {
+    const d = DEMO_MSGS[demoI++ % DEMO_MSGS.length];
+    msg = d ? {...d, live: true, seq: demoI, expires_s: Date.now() / 1000 + 300} : null;
+    demoAt = Date.now(); showAlt = false; draw();
+  }
+  lastOk = Date.now(); status();
+}
+
+// ---- screen handling -------------------------------------------------------------------------
+let wake = null;
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) {}
+}
+document.addEventListener('click', () => {
+  const el = document.documentElement;
+  if (!document.fullscreenElement && el.requestFullscreen) el.requestFullscreen().catch(() => {});
+  keepAwake(); $('hint').hidden = true;
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { keepAwake(); poll(); } });
+window.addEventListener('resize', draw);
+
+setInterval(() => { showAlt = !showAlt; draw(); }, ALT_MS);
+setInterval(poll, POLL_MS);
+setInterval(() => { status(); if (current() === DEFAULT_MSG && msg && msg.live) draw(); }, 1000);
+(document.fonts ? document.fonts.ready : Promise.resolve()).then(draw);
+draw(); poll();
+</script>
+</body>
+</html>

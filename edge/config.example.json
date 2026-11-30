@@ -1,5 +1,11 @@
 {
-  "api_url": "https://PASTE-YOUR-FUNCTION-URL.lambda-url.ap-south-1.on.aws/",
+  "api_url": "https://PASTE-YOUR-FUNCTION-URL.lambda-url.ap-southeast-2.on.aws/",
   "camera_key": "PASTE-CAMERA_KEY-HERE",
-  "operator_key": "PASTE-OPERATOR_KEY-HERE"
+  "operator_key": "PASTE-OPERATOR_KEY-HERE",
+  "camera_id": "cam-01",
+  "segment_id": "seg-tiruvalam-rd-vit",
+  "source": 0,
+  "roi": [0.0, 0.35, 1.0, 1.0],
+  "metres_across_roi": 25,
+  "free_speed_kmph": 35
 }
