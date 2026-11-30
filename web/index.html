@@ -21,6 +21,7 @@
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+.inject[hidden],.ctrls [hidden]{display:none!important}
 html{scroll-padding-top:84px}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Public Sans",system-ui,sans-serif;overflow-x:clip}
 h1,h2,h3{font-family:Overpass,"Public Sans",sans-serif;font-weight:800;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0}
@@ -429,11 +430,13 @@ a.btn{display:inline-flex;align-items:center;text-decoration:none;color:var(--in
     </nav>
   </div>
   <div class="in replay">
-    <span class="clock" data-assumed>Replay of recorded clips <b id="clock">18:24:00</b> IST, Fri 27 Nov</span>
+    <span class="clock" data-assumed><span id="clock-lab">Replay of recorded clips</span> <b id="clock">18:24:00</b> IST, <span id="clock-day">Fri 27 Nov</span> <span id="live-st" role="status"></span></span>
     <div class="ctrls">
       <button class="btn" id="pause" data-act="pause">Pause replay</button>
       <select id="speed" aria-label="Replay speed"><option value="1">1× speed</option><option value="5">5× speed</option><option value="15" selected>15× speed</option><option value="30">30× speed</option></select>
       <button class="btn" data-act="restart" id="restart">Restart replay</button>
+      <button class="btn go" data-act="live" id="live">Live AWS data</button>
+      <button class="btn" data-act="opkey" id="opkey" hidden>Operator key</button>
     </div>
   </div>
 </header>
@@ -589,7 +592,7 @@ a.btn{display:inline-flex;align-items:center;text-decoration:none;color:var(--in
     <div class="head"><div><p class="eyebrow">Control room</p><h2 class="h2" id="h-control">Loading the zone</h2></div><p class="lede" id="control-sub"></p></div>
     <div class="ctl">
       <div>
-        <div class="inject"><span>Inject an incident</span>
+        <div class="inject" id="inject"><span>Inject an incident</span>
           <button class="btn" data-act="flood" id="i-flood">Flood the subway</button>
           <button class="btn" data-act="freeze" id="i-freeze">Freeze camera 2</button>
           <button class="btn" data-act="ringjam" id="i-ring">Jam LC Gate Rd</button>
@@ -686,8 +689,8 @@ a.btn{display:inline-flex;align-items:center;text-decoration:none;color:var(--in
 
 <footer class="band foot">
   <div class="in">
-    <p><b>Zone A traffic console.</b> Prototype for the Campus to Cloud Hackathon, hosted on AWS Amplify. Next build step: camera windows, road states and sign messages move to AWS Lambda and Amazon DynamoDB.</p>
-    <p data-assumed>Streets, rail, water and buildings: © OpenStreetMap contributors, ODbL, extract of 28 Nov 2026. Cameras, signs, sensor, traffic and alerts are sample data replayed for the demo; no live city feeds. Contact control-room@zone-a.example</p>
+    <p><b>Zone A traffic console.</b> Prototype for the Campus to Cloud Hackathon, hosted on AWS Amplify. In Live mode, roadside cameras send 30-second counts to AWS Lambda, stored in Amazon DynamoDB; operator-approved messages go back through Lambda to the billboards. Demo mode replays sample data.</p>
+    <p data-assumed>Streets, rail, water and buildings: © OpenStreetMap contributors, ODbL, extract of 28 Nov 2026. In Demo mode, cameras, signs, sensor, traffic and alerts are sample data replayed from a recorded evening; Live mode uses only what the team's cameras send to AWS. Contact control-room@zone-a.example</p>
   </div>
 </footer>
 
@@ -695,7 +698,9 @@ a.btn{display:inline-flex;align-items:center;text-decoration:none;color:var(--in
 {
 'use strict';
 //#logic
-const COLS = 120, ROWS = 32, WIN = 30, T0 = 18 * 3600, DATE = '2026-11-27', CAUTION = 8, CLOSE = 15, REOPEN = 13;
+const COLS = 120, ROWS = 32, WIN = 30, CAUTION = 8, CLOSE = 15, REOPEN = 13;
+// Demo replay runs on a fixed clock (27 Nov, from 18:00). Live mode switches these to today's IST date and midnight.
+let T0 = 18 * 3600, DATE = '2026-11-27';
 const NODES = {
   W: {x: 935, y: 330, name: 'VIT Main Gate', short: 'VIT', lab: [0, 30, 'middle'], nar: 1},
   J1: {x: 785, y: 330, name: 'LC Gate Rd Jn', short: 'LC Rd', lab: [0, 30, 'middle']},
@@ -878,7 +883,8 @@ function ingest(S, msg, src) {
   if (S.metrics.length > 240) S.metrics.length = 240;
   stepSeg(S, e, msg, Math.min(ws + WIN, S.t));
   blockStep(S, e, msg, Math.min(ws + WIN, S.t));
-  if (src !== 'replay') log(S, 'ingest', `Pasted message stored for ${label(e)}, window ${hms(ws)}`);
+  if (src === 'live') { S.segs[e.id].lastAt = S.t; log(S, 'ingest', `Camera window from AWS stored for ${label(e)}, window ${hms(ws)}`); }
+  else if (src !== 'replay') log(S, 'ingest', `Pasted message stored for ${label(e)}, window ${hms(ws)}`);
   return {ok: true, note: `Stored for ${label(e)}, window ${hms(ws)}. Road state is now ${S.segs[e.id].state}.`};
 }
 
@@ -1069,6 +1075,7 @@ function publish(S, sg, c, how, who) {
   const adv = {...c, id: c.id || 'adv-' + (++S.msgId), seq: ++sg.seq, status: 'live', how, sign: sg.id, proposedAt: c.proposedAt != null ? c.proposedAt : now,
     approvedAt: how === 'operator' ? now : null, publishedAt: now, renewedAt: now, expiresAt: now + 300, delay: 1 + rand(S) * 2, shownAt: null};
   sg.live = adv; sg.desired = adv; sg.proposal = null;
+  if (S.live) cloudSign(S, sg, adv, true);
   log(S, how === 'auto' ? (c.kind === 'emergency' ? 'emergency' : c.kind === 'visibility' ? 'visibility' : 'safety') : how === 'restore' ? 'arbiter' : 'approve', how === 'auto'
     ? `${sg.id}: "${adv.lines.join(' / ')}" published at once as ${c.kind === 'emergency' ? 'an emergency corridor warning' : c.kind === 'visibility' ? 'a very dense fog warning' : 'a closure'}, seq ${adv.seq}`
     : how === 'restore' ? `${sg.id}: earlier message "${adv.lines.join(' / ')}" restored, seq ${adv.seq}`
@@ -1077,11 +1084,12 @@ function publish(S, sg, c, how, who) {
 function expire(S, sg, why) {
   if (!sg.live) return;
   sg.live.status = 'expired'; sg.live.endedAt = S.t;
+  if (S.live) cloudClear(S, sg);
   log(S, 'expire', `${sg.id}: "${sg.live.lines.join(' / ')}" ${why}`);
   sg.live = null; sg.desired = null;
 }
 function renew(S, sg) {
-  if (S.t - sg.live.renewedAt >= 60) { sg.live.renewedAt = S.t; sg.live.expiresAt = S.t + 300; }
+  if (S.t - sg.live.renewedAt >= 60) { sg.live.renewedAt = S.t; sg.live.expiresAt = S.t + 300; if (S.live) cloudSign(S, sg, sg.live, false); }
 }
 
 function arbitrate(S) {
@@ -1272,8 +1280,9 @@ function windowStep(S) {
   const tg = targets(S), ws = S.t - WIN, vt = visTarget(S);
   S.visTrue = S.visOverride != null ? S.visOverride : vt.vis;
   planStep(S);
-  S.depth = S.depthOverride != null ? S.depthOverride : tg.depth;
-  CAMS.forEach((e, i) => ingest(S, makeMetrics(S, e, tg.o[i], ws, e.cam === 'cam-02' && S.mods.cam2 != null), 'replay'));
+  S.depth = S.depthOverride != null ? S.depthOverride : S.live ? 2 : tg.depth;
+  if (S.live) liveStale(S);
+  else CAMS.forEach((e, i) => ingest(S, makeMetrics(S, e, tg.o[i], ws, e.cam === 'cam-02' && S.mods.cam2 != null), 'replay'));
   hazardStep(S);
   visStep(S, vt);
   repStep(S);
@@ -2433,9 +2442,10 @@ function tickUI() {
 
 let lastWin = Math.floor(S.t / WIN);
 setInterval(() => {
-  if (S.paused) return;
-  advance(S, 0.25 * S.speed);
-  const moved = tripAdvance(0.25 * S.speed), w = Math.floor(S.t / WIN), em = S.emg, emKey = em ? em.id + ':' + em.trail.length + ':' + em.done + ':' + S.jctl.map(j => j.state).join() : '';
+  if (S.paused && !S.live) return;
+  const step = S.live ? Math.min(600, Math.max(0, liveNow() - S.t)) : 0.25 * S.speed;
+  advance(S, step);
+  const moved = tripAdvance(step), w = Math.floor(S.t / WIN), em = S.emg, emKey = em ? em.id + ':' + em.trail.length + ':' + em.done + ':' + S.jctl.map(j => j.state).join() : '';
   if (w !== lastWin) { lastWin = w; renderAll(); } else {
     renderHeader(); renderSigns();
     if (emKey !== ui.emgKey) { renderControl(); refreshRoutes(true); renderDir(); drawNav(); }
@@ -2471,7 +2481,9 @@ function act(b) {
     case 'repvote': repVote(S, b.dataset.id, b.dataset.v === '1'); if (N.pop && N.pop.id === b.dataset.id) renderPop(); break;
     case 'repverify': repSet(S, b.dataset.id, 'verified'); break;
     case 'repdismiss': repSet(S, b.dataset.id, 'dismissed'); break;
-    case 'restart': { const sp = S.speed; S = preroll(); S.speed = sp; ui.editing = null; ui.ledKeys = {}; lastWin = Math.floor(S.t / WIN); N.trip = null; N.pop = null; N.sel = null; banner(''); refreshRoutes(false); $('#pause').textContent = 'Pause replay'; $('#i-freeze').textContent = 'Freeze camera 2'; break; }
+    case 'live': goLive(); break;
+    case 'opkey': askKey(); break;
+    case 'restart': if (S.live) { goDemo(); break; } { const sp = S.speed; S = preroll(); S.speed = sp; ui.editing = null; ui.ledKeys = {}; lastWin = Math.floor(S.t / WIN); N.trip = null; N.pop = null; N.sel = null; banner(''); refreshRoutes(false); $('#pause').textContent = 'Pause replay'; $('#i-freeze').textContent = 'Freeze camera 2'; break; }
     case 'flood': S.mods.flood = m; log(S, 'inject', 'Incident injected: heavy rain fills the rail subway'); break;
     case 'freeze':
       if (S.mods.cam2 != null) { delete S.mods.cam2; b.textContent = 'Freeze camera 2'; log(S, 'inject', 'cam-02 images restored'); }
@@ -2556,6 +2568,123 @@ document.querySelectorAll('input[name=veh]').forEach(r => r.addEventListener('ch
 document.querySelectorAll('input[name=ck]').forEach(r => r.addEventListener('change', renderClosures));
 $('#vis').addEventListener('change', e => { S.visOverride = +e.target.value; S.visTrue = S.visOverride; visStep(S, visTarget(S)); arbitrate(S); deviceTick(S); log(S, 'sensor', `Visibility overridden to ${S.visOverride} m`); renderAll(); });
 emgFormInit(); cloFormInit(); repFormInit(); navInit(); buildWall(); renderSachet(); $('#paste').value = sampleMsg(); show(); renderAll(); tickUI();
+
+// ---------- Live mode: AWS Lambda + DynamoDB ----------
+// Paste your Function URL here before uploading to Amplify, or add ?api=... to the page address.
+const API_URL = 'https://yqpflzneazpfiykb4uj363hcwy0xytri.lambda-url.ap-southeast-2.on.aws/';
+const QS = new URLSearchParams(location.search);
+const API = (QS.get('api') || API_URL).replace(/\/+$/, '');
+const API_SET = !!API && !API.startsWith('PASTE');
+const STALE_S = 90;            // a camera silent this long is marked unknown
+const live = {ok: 0, err: '', cams: 0, polling: false, warnedKey: false};
+const cloudQ = {};             // one request queue per sign, so a clear never overtakes an approval
+
+function istParts() {
+  const d = new Date(Date.now() + 5.5 * 3600e3);    // IST = UTC + 5:30
+  return {date: d.toISOString().slice(0, 10), sec: d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds() + d.getUTCMilliseconds() / 1000, d};
+}
+function liveNow() { return istParts().sec - T0; }
+function getKey() { try { return localStorage.getItem('zoneA.opkey') || ''; } catch (e) { return live.key || ''; } }
+function setKey(k) { live.key = k; try { localStorage.setItem('zoneA.opkey', k); } catch (e) {} }
+function askKey() {
+  const k = window.prompt('Operator key (OPERATOR_KEY from the Lambda settings). Leave empty to view only.', getKey());
+  if (k != null) { setKey(k.trim()); live.warnedKey = false; liveStatus(); }
+}
+
+function liveStale(S) {
+  CAMS.forEach(e => {
+    const g = S.segs[e.id];
+    if (g.state !== 'unknown' && S.t - (g.lastAt != null ? g.lastAt : S.liveSince) > STALE_S) {
+      g.state = 'unknown'; g.since = S.t; g.detectedAt = S.t; g.c1 = g.cJ = g.cF = g.cS = 0;
+      log(S, 'state', `${label(e)}: no camera data from AWS for ${STALE_S} s, marked unknown`);
+    }
+  });
+}
+
+function cloudSend(S, sg, body, note) {
+  if (!API_SET) return;
+  const key = getKey();
+  if (!key) {
+    if (!live.warnedKey) { live.warnedKey = true; log(S, 'cloud', 'Sign messages are not sent to AWS: no operator key set (button at the top)'); }
+    return;
+  }
+  cloudQ[sg.id] = (cloudQ[sg.id] || Promise.resolve()).then(() => fetch(API + '/approve', {
+    method: 'POST', headers: {'content-type': 'application/json', 'x-operator-key': key}, body: JSON.stringify(body)})
+    .then(r => r.json().then(b => ({r, b})))
+    .then(({r, b}) => {
+      if (!r.ok || !b.ok) throw new Error(b.error || 'HTTP ' + r.status);
+      if (note && S === window.__zoneS()) log(S, 'cloud', `${sg.id}: ${note} on AWS, sign seq ${b.sign.seq}`);
+    })
+    .catch(e => { if (S === window.__zoneS()) { log(S, 'cloud', `${sg.id}: AWS refused the sign update (${e.message})`); live.err = e.message; liveStatus(); } }));
+}
+function cloudSign(S, sg, adv, first) {
+  cloudSend(S, sg, {sign_id: sg.id, kind: adv.kind || 'advisory',
+    lines: (adv.lines || []).slice(0, 3).map(l => String(l).slice(0, 24)), alt: (adv.alt || []).slice(0, 3),
+    ttl_s: Math.max(30, Math.round(adv.expiresAt - S.t))}, first ? `"${(adv.lines || []).join(' / ')}" published` : '');
+}
+function cloudClear(S, sg) { cloudSend(S, sg, {sign_id: sg.id, clear: true}, 'cleared'); }
+
+async function livePoll() {
+  if (!S.live || live.polling) return;
+  live.polling = true;
+  const s = S;
+  try {
+    const r = await fetch(API + '/state', {cache: 'no-store'});
+    const b = await r.json();
+    if (!r.ok || !b.ok) throw new Error(b.error || 'HTTP ' + r.status);
+    if (s !== S) return;
+    let n = 0, cams = 0;
+    b.segments.forEach(seg => {
+      if (seg.windows.length) cams++;
+      seg.windows.slice().reverse().forEach(w => { if (ingest(S, w, 'live').ok) n++; });
+    });
+    live.ok = Date.now(); live.err = ''; live.cams = cams;
+    if (n) { arbitrate(S); deviceTick(S); renderAll(); }
+  } catch (e) {
+    live.err = e.message || 'network';
+  } finally { live.polling = false; liveStatus(); }
+}
+
+function liveStatus() {
+  const el = $('#live-st');
+  if (!el) return;
+  if (!S.live) { el.textContent = ''; return; }
+  if (!API_SET) { el.textContent = '· no API URL set in index.html'; return; }
+  const age = live.ok ? Math.round((Date.now() - live.ok) / 1000) : null;
+  el.textContent = live.err ? `· AWS unreachable (${live.err})` : age == null ? '· connecting to AWS…'
+    : `· AWS data ${age} s ago, ${live.cams} of ${CAMS.length} cameras reporting${getKey() ? '' : ', view only'}`;
+}
+
+function liveReset() {
+  ui.editing = null; ui.ledKeys = {}; lastWin = Math.floor(S.t / WIN); N.trip = null; N.pop = null; N.sel = null;
+  banner(''); refreshRoutes(false);
+  const on = !!S.live;
+  $('#pause').hidden = on; $('#speed').hidden = on; if ($('#inject')) $('#inject').hidden = on; $('#opkey').hidden = !on; $('#live').hidden = on;
+  $('#restart').textContent = on ? 'Back to demo replay' : 'Restart replay';
+  $('#clock-lab').textContent = on ? 'Live from AWS' : 'Replay of recorded clips';
+  $('#clock-day').textContent = on ? istParts().d.toLocaleDateString('en-IN', {weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC'}) : 'Fri 27 Nov';
+  renderAll(); liveStatus();
+}
+function goLive() {
+  const p = istParts();
+  T0 = 0; DATE = p.date;
+  S = newSim(); S.live = true; S.speed = 1; S.t = p.sec; S.liveSince = S.t;
+  CAMS.forEach(e => { const g = S.segs[e.id]; g.state = 'unknown'; g.since = g.detectedAt = S.t; });
+  log(S, 'cloud', API_SET ? `Live mode: reading camera windows from AWS every 5 s` : 'Live mode: no API URL set in index.html');
+  live.ok = 0; live.err = ''; live.warnedKey = false;
+  try { history.replaceState(null, '', location.pathname + '?live' + (QS.get('api') ? '&api=' + encodeURIComponent(QS.get('api')) : '') + location.hash); } catch (e) {}
+  liveReset(); livePoll();
+}
+function goDemo() {
+  T0 = 18 * 3600; DATE = '2026-11-27';
+  S = preroll(); S.speed = +$('#speed').value || 15;
+  try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+  liveReset();
+}
+window.__zoneS = () => S;
+setInterval(livePoll, 5000);
+setInterval(liveStatus, 1000);
+if (QS.has('live')) goLive();
 requestAnimationFrame(frame);
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { rasterCache.clear(); ui.ledKeys = {}; drawLeds(true); });
 }
